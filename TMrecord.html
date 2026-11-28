@@ -568,7 +568,7 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
       const apiUrl = getLocalServerApiUrl();
       const sourceResponse = await fetch(apiUrl, { cache: 'no-store' });
       if (!sourceResponse.ok) {
-        throw new Error('本地 Excel 回写服务未启动，请运行 tmrecord_server.py。');
+        throw new Error('本地 Excel 回写服务未启动，请双击 start_tmrecord.bat。');
       }
       const sourceBytes = await sourceResponse.arrayBuffer();
       const details = await loadWorkbookDetails(sourceBytes);

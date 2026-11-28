@@ -1,5 +1,5 @@
-TMSnowsuitReservationRecord.xlsx
 *.xlsx
+!TMSnowsuitReservationRecord.xlsx
 .DS_Store
 .playwright-cli/
 .playwright-mcp/
