@@ -1,0 +1,6 @@
+TMSnowsuitReservationRecord.xlsx
+*.xlsx
+.DS_Store
+.playwright-cli/
+.playwright-mcp/
+__pycache__/
