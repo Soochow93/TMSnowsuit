@@ -47,7 +47,7 @@
 页面地址如下。
 
 ```text
-http://127.0.0.1:8765/TMrecord.html
+http://127.0.0.1:18765/TMrecord.html
 ```
 
 ### macOS 或 Linux
@@ -61,13 +61,13 @@ python3 tmrecord_server.py
 然后在浏览器打开：
 
 ```text
-http://127.0.0.1:8765/TMrecord.html
+http://127.0.0.1:18765/TMrecord.html
 ```
 
-服务默认监听 `127.0.0.1:8765`。端口被占用时，可以通过环境变量修改端口：
+服务默认监听 `127.0.0.1:18765`。端口被占用时，可以通过环境变量修改端口：
 
 ```bash
-TMRECORD_PORT=8766 python3 tmrecord_server.py
+TMRECORD_PORT=18766 python3 tmrecord_server.py
 ```
 
 修改端口后，需要使用对应端口访问页面。

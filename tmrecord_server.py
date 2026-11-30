@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 WORKBOOK_PATH = ROOT / "TMSnowsuitReservationRecord.xlsx"
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("TMRECORD_PORT", "8765"))
+PORT = int(os.environ.get("TMRECORD_PORT", "18765"))
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 

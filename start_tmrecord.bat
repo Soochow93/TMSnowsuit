@@ -2,8 +2,8 @@
 setlocal
 cd /d "%~dp0"
 
-set "TMRECORD_URL=http://127.0.0.1:8765/TMrecord.html"
-set "TMRECORD_API=http://127.0.0.1:8765/api/excel"
+set "TMRECORD_URL=http://127.0.0.1:18765/TMrecord.html"
+set "TMRECORD_API=http://127.0.0.1:18765/api/excel"
 
 if not exist "tmrecord_server.py" (
   echo Missing tmrecord_server.py

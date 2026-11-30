@@ -559,10 +559,10 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
 
     function getLocalServerApiUrl() {
       const isLocalServerPage = (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')
-        && window.location.port === '8765';
+        && window.location.port === '18765';
       return isLocalServerPage
         ? '/api/excel'
-        : 'http://127.0.0.1:8765/api/excel';
+        : 'http://127.0.0.1:18765/api/excel';
     }
 
     async function updateWorkbookThroughLocalServer(order) {
