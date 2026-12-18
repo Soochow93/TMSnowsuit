@@ -4,3 +4,4 @@
 .playwright-cli/
 .playwright-mcp/
 __pycache__/
+.workbuddy/
