@@ -155,10 +155,15 @@ function normalizeDate(value) {
       const input = text(value);
       const fullMatch = input.match(/(\d{4})\s*[年./-]\s*(\d{1,2})\s*[月./-]\s*(\d{1,2})\s*日?/);
       if (fullMatch) return `${fullMatch[1]}.${Number(fullMatch[2])}.${Number(fullMatch[3])}`;
+      const now = new Date();
+      const currentYear = now.getFullYear();
+      const currentMonth = now.getMonth() + 1;
+      // 12月录入跨年预订时，1-11月的无年份日期归到下一年；12月本身仍算当年
+      const yearFor = (month) => (currentMonth === 12 && Number(month) < 12 ? currentYear + 1 : currentYear);
       const monthDayMatch = input.match(/^(\d{1,2})\s*月\s*(\d{1,2})\s*日?$/);
-      if (monthDayMatch) return `${new Date().getFullYear()}.${Number(monthDayMatch[1])}.${Number(monthDayMatch[2])}`;
+      if (monthDayMatch) return `${yearFor(monthDayMatch[1])}.${Number(monthDayMatch[1])}.${Number(monthDayMatch[2])}`;
       const shortMatch = input.match(/^(\d{1,2})\s*[./-]\s*(\d{1,2})$/);
-      if (shortMatch) return `${new Date().getFullYear()}.${Number(shortMatch[1])}.${Number(shortMatch[2])}`;
+      if (shortMatch) return `${yearFor(shortMatch[1])}.${Number(shortMatch[1])}.${Number(shortMatch[2])}`;
       return input;
     }
 
@@ -184,6 +189,14 @@ function normalizeDate(value) {
       return input.replace(/[：:]$/, '').trim();
     }
 
+    // 姓名类字段（客户姓名、销售人员）只保留中英文/数字/间隔号，
+    // 去掉两端多余的标点与空白，避免把"孙晴，"这类尾部符号写入 Excel。
+    function cleanName(value) {
+      return text(value)
+        .replace(/^[^\u4e00-\u9fa5a-zA-Z0-9·]+/, '')
+        .replace(/[^\u4e00-\u9fa5a-zA-Z0-9·]+$/, '');
+    }
+
     function normalizeStyleText(value) {
       return text(value)
         .replace(/[，,、]+/g, '、')
@@ -200,11 +213,11 @@ function normalizeDate(value) {
       let hasStyleSection = false;
       for (const line of lines) {
         if (!line) continue;
-        const styleHeader = line.match(/^意向款式尺码(?:（[^）]*）|\([^)]*\))?[：:]?\s*(.*)$/);
+        const styleHeader = line.match(/^(?:意向|雪服)?款式(?:和|及)?(?:码数|尺码)?(?:（[^）]*）|\([^)]*\))?[：:]?\s*(.*)$/);
         if (styleHeader) {
           inStyles = true;
           hasStyleSection = true;
-          const inlineStyle = styleHeader[1].replace(/^\d+\s*[.、)]\s*/, '').trim();
+          const inlineStyle = styleHeader[1].replace(/^\d+\s*[.、)]?\s*/, '').trim();
           if (inlineStyle) styleLines.push(inlineStyle);
           continue;
         }
@@ -221,23 +234,31 @@ function normalizeDate(value) {
           continue;
         }
         if (inStyles) {
-          const style = line.replace(/^\d+\s*[.、)]\s*/, '').trim();
-          if (style) styleLines.push(style);
+          const style = line.replace(/^\d+\s*[.、)]?\s*/, '').trim();
+          if (style && !/^[\d\s.、)]+$/.test(style)) styleLines.push(style);
         }
       }
 
       const combinedContact = fields['名字手机号'] || fields['姓名手机号'] || fields['客户信息'] || '';
       const titleLine = lines.find(line => line) || '';
-      const titleSalesMatch = titleLine.match(/^(.+?)预订单(?:[：:]?\s*)$/);
+      const titleSalesMatch = titleLine.match(/^(.+?)(?:雪服|滑雪服)?预[订定]单(?:[（(][^）)]*[）)])?(?:[：:]?\s*)$/);
       const titleSales = titleSalesMatch ? titleSalesMatch[1].trim() : '';
-      const booked = normalizeDate(fields['预订日期'] || fields['预约日期'] || '');
-      const returned = normalizeDate(fields['归还日期'] || fields['取回日期'] || '');
-      const quantityMatch = text(fields['套数'] || fields['数量']).match(/\d+/);
+      // 订单类型：明确字段优先（预订单 > 修改单），其次看标题，最后默认预订单
+      const explicitType = text(fields['订单类型'] || fields['单据类型'] || fields['类型']);
+      const titleIsModify = /修改单|改单/.test(titleLine);
+      const orderType = /预[订定]/.test(explicitType)
+        ? '预订单'
+        : ((/修改/.test(explicitType) || titleIsModify) ? '修改单' : '预订单');
+      let booked = normalizeDate(fields['预订日期'] || fields['预约日期'] || fields['预定日期'] || '');
+      let returned = normalizeDate(fields['归还日期'] || fields['取回日期'] || '');
+      if (!booked && returned) booked = returned;
+      if (!returned && booked) returned = booked;
+      const quantityMatch = text(fields['套数'] || fields['数量'] || fields['预订套数'] || fields['预定套数']).match(/\d+/);
       const quantity = quantityMatch ? Number.parseInt(quantityMatch[0], 10) : 0;
-      const packageText = fields['套餐包含内容'] || fields['套餐内容'] || fields['套餐'] || '';
+      const packageText = fields['套餐包含内容'] || fields['套餐内容'] || fields['套餐'] || fields['包含'] || fields['包含内容'] || '';
       const orderStatus = fields['订单状态'] || '';
-      const priceText = fields['价格'] || '';
-      const customer = fields['客户姓名'] || fields['姓名'] || extractCustomer(combinedContact);
+      const priceText = fields['价格'] || fields['费用'] || '';
+      const customer = fields['客户姓名'] || fields['姓名'] || fields['名字'] || extractCustomer(combinedContact);
       const phone = fields['手机号'] || extractPhone(combinedContact);
       const amountMatch = priceText.match(/=\s*([0-9]+(?:\.[0-9]+)?)/)
         || priceText.match(/(?:尾款|定金|金额|支付|付款|付|价格)\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)/)
@@ -251,11 +272,12 @@ function normalizeDate(value) {
       const displayStatus = orderStatus || (isUnpaid ? '待到店支付' : '');
       const noteText = text(fields['备注']).replace(/^备注[：:]\s*/, '').trim();
       return {
-        sales: fields['销售人员'] || fields['销售'] || titleSales,
+        orderType,
+        sales: cleanName(fields['销售人员'] || fields['销售'] || fields['客服人员'] || fields['客服'] || titleSales),
         booked,
         returned,
         days: dateDiffInclusive(booked, returned),
-        customer,
+        customer: cleanName(customer),
         phone,
         styles: styleText,
         packageContent: packageText,
@@ -271,6 +293,7 @@ function normalizeDate(value) {
 
     function renderPreview(order) {
       const rows = [
+        ['订单类型', order.orderType],
         ['预定日期', order.booked], ['归还日期', order.returned], ['天数', order.days],
         ['客户姓名', order.customer], ['手机号', order.phone], ['销售人员', order.sales],
         ['款式', order.styles], ['套餐内容', order.packageContent || '-'],
@@ -397,24 +420,30 @@ function clearPreview() {
       return text(value).replace(/\D/g, '');
     }
 
-    function findExistingCustomer(order, sheetData, sharedRoot) {
+    // 按客户姓名和手机号完全匹配定位已有订单行，返回行节点；未匹配返回 null
+    function findMatchingRow(order, sheetData, sharedRoot) {
       const customerName = text(order.customer).trim();
       const customerPhone = normalizePhone(order.phone);
-      if (!customerName || !customerPhone) return false;
+      if (!customerName || !customerPhone) return null;
       for (const row of findByLocalName(sheetData, 'row')) {
         if (Number(row.getAttribute('r')) < 2) continue;
         const cells = Array.from(row.getElementsByTagNameNS('*', 'c'));
         const nameCell = cells.find(cell => (cell.getAttribute('r') || '').match(/^[A-Z]+/)?.[0] === 'D');
         const phoneCell = cells.find(cell => (cell.getAttribute('r') || '').match(/^[A-Z]+/)?.[0] === 'E');
         if (text(getCellValue(nameCell, sharedRoot)).trim() === customerName && normalizePhone(getCellValue(phoneCell, sharedRoot)) === customerPhone) {
-          return true;
+          return row;
         }
       }
-      return false;
+      return null;
     }
 
-    async function createWorkbook(order, templateBytes) {
-      const details = await loadWorkbookDetails(templateBytes);
+    function findExistingCustomer(order, sheetData, sharedRoot) {
+      return !!findMatchingRow(order, sheetData, sharedRoot);
+    }
+
+    async function createWorkbook(order, templateBytes, targetRow = null, loadedDetails = null) {
+      // 覆盖模式下复用调用方已加载的工作簿，确保 targetRow 与要序列化的 DOM 是同一棵树
+      const details = loadedDetails || await loadWorkbookDetails(templateBytes);
       const { zip, workbookDoc, sheetPath, sheetDoc, sharedDoc, sharedRoot, sheetData } = details;
       const sheetRoot = sheetDoc.documentElement;
       const rows = findByLocalName(sheetData, 'row');
@@ -425,10 +454,15 @@ function clearPreview() {
       );
       const emptyRow = rows.find(row => Number(row.getAttribute('r')) >= 2 && !hasValue(row));
       const maxRow = Math.max(...rows.map(row => Number(row.getAttribute('r')) || 0));
-      const newRowNumber = emptyRow ? Number(emptyRow.getAttribute('r')) : maxRow + 1;
-      const newRow = emptyRow
-        ? emptyRow.cloneNode(true)
-        : sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'row');
+      // 传入 targetRow 时为覆盖模式：复用该行、沿用其行号，不再追加新行
+      const overwrite = !!targetRow;
+      const newRowNumber = overwrite
+        ? Number(targetRow.getAttribute('r'))
+        : (emptyRow ? Number(emptyRow.getAttribute('r')) : maxRow + 1);
+      const newRow = overwrite
+        ? targetRow
+        : (emptyRow ? emptyRow.cloneNode(true)
+          : sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'row'));
       newRow.setAttribute('r', String(newRowNumber));
       newRow.setAttribute('spans', '1:22');
 
@@ -471,6 +505,8 @@ function clearPreview() {
         notesHeaderValue.textContent = String(shared('备注'));
         notesHeaderCell.appendChild(notesHeaderValue);
       }
+      // 预览字段实际写入的列；覆盖模式下其余列（如返佣 P、押金 R、退回 S）保留原值
+      const managedColumns = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'Q', 'T', 'U', 'V']);
       const cellMap = new Map();
       for (const cell of Array.from(newRow.getElementsByTagNameNS('*', 'c'))) {
         const originalRef = cell.getAttribute('r') || '';
@@ -478,6 +514,7 @@ function clearPreview() {
         if (!column) continue;
         cellMap.set(column, cell);
         cell.setAttribute('r', `${column}${newRowNumber}`);
+        if (overwrite && !managedColumns.has(column)) continue;
         while (cell.firstChild) cell.removeChild(cell.firstChild);
         cell.removeAttribute('t');
       }
@@ -526,7 +563,9 @@ function clearPreview() {
       if (order.packageContent) setCell('U', shared(order.packageContent), { type: 's' });
       setCell('V', shared(order.notes), { type: 's' });
 
-      if (emptyRow) sheetData.replaceChild(newRow, emptyRow);
+      if (overwrite) {
+        // 目标行已存在于工作表中，只需就地更新，不再新增或移动行
+      } else if (emptyRow) sheetData.replaceChild(newRow, emptyRow);
       else sheetData.appendChild(newRow);
 
       const dimension = findByLocalName(sheetRoot, 'dimension')[0];
@@ -573,12 +612,22 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
       }
       const sourceBytes = await sourceResponse.arrayBuffer();
       const details = await loadWorkbookDetails(sourceBytes);
-      if (findExistingCustomer(order, details.sheetData, details.sharedRoot)) {
+      const isModify = order.orderType === '修改单';
+      let targetRow = null;
+      if (isModify) {
+        // 修改单：按客户姓名+手机号完全匹配定位已有订单，匹配不到不写入
+        targetRow = findMatchingRow(order, details.sheetData, details.sharedRoot);
+        if (!targetRow) {
+          const notFoundError = new Error('修改单未找到客户姓名和手机号完全匹配的订单，未覆盖');
+          notFoundError.code = 'MODIFY_TARGET_NOT_FOUND';
+          throw notFoundError;
+        }
+      } else if (findExistingCustomer(order, details.sheetData, details.sharedRoot)) {
         const duplicateError = new Error('该客户已录入');
         duplicateError.code = 'DUPLICATE_CUSTOMER';
         throw duplicateError;
       }
-      const blob = await createWorkbook(order, sourceBytes);
+      const blob = await createWorkbook(order, sourceBytes, targetRow, details);
       const saveResponse = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
@@ -594,7 +643,7 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
         }
         throw new Error(message);
       }
-      return workbookFileName;
+      return { fileName: workbookFileName, mode: isModify ? 'overwrite' : 'append' };
     }
 
     async function updateWorkbookFile(order) {
@@ -609,11 +658,16 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
         if (!latestParsed) parseAndPreview();
         if (!latestParsed) return;
         setStatus('正在回写默认 TMSnowsuitReservationRecord.xlsx。', 'success');
-        const fileName = await updateWorkbookFile(latestParsed);
-        setStatus(`${fileName} 已更新，订单已写入“订单明细”。`, 'success');
+        const result = await updateWorkbookFile(latestParsed);
+        const action = result.mode === 'overwrite' ? '已按客户姓名和手机号覆盖匹配的订单' : '订单已写入';
+        setStatus(`${result.fileName} 已更新，${action}“订单明细”。`, 'success');
       } catch (error) {
         if (error?.code === 'DUPLICATE_CUSTOMER') {
           setStatus('该客户已录入，未重复写入 Excel。', 'error');
+          return;
+        }
+        if (error?.code === 'MODIFY_TARGET_NOT_FOUND') {
+          setStatus(`${error.message}，请核对客户姓名和手机号。`, 'error');
           return;
         }
         console.error(error);
