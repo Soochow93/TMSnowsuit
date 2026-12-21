@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>甜妹雪服预订填表工具</title>
   <style>
     :root {
@@ -92,7 +95,7 @@
 建议到店选款
 套餐包含内容：全套7件套 包含护臀护膝
 门店营业时间：9:00-18:30
-归还时间：当天18:30点前归还雪服
+归还时间：雪场关门后半小时
 备注：
 分销付款：
 客户付款：
@@ -255,7 +258,7 @@ function normalizeDate(value) {
 
     function parseOrder(raw) {
       const lines = String(raw || '').replace(/\r/g, '').split(/\n/).map(line => line.trim());
-      const orderTypeMarker = /取消单|修改单|改单|预[订定]单/;
+      const orderTypeMarker = /取消单|预[订定]单取消|取消预[订定]单|修改单|改单|预[订定]单/;
       const fields = {};
       const styleLines = [];
       // 这些字段的值常写在冒号下一行：客户姓名/手机号、日期、套餐清单。这里记录待续写的字段。
@@ -323,19 +326,19 @@ function normalizeDate(value) {
           titleCandidates.push(line);
         }
       }
-      const cancelTitleLine = titleCandidates.find(line => /取消单/.test(line));
-      const modifyTitleLine = titleCandidates.find(line => /修改单|改单/.test(line));
+      const cancelTitleLine = titleCandidates.find(line => /取消单|预[订定]单取消|取消预[订定]单/.test(line));
+      const modifyTitleLine = titleCandidates.find(line => /修改单|改单|预[订定]单修改|修改预[订定]单/.test(line));
       const preTitleLine = titleCandidates.find(line => /预[订定]单/.test(line));
       const typeTitleLine = cancelTitleLine || modifyTitleLine || preTitleLine || titleLine;
       // 标题销售兼容两种顺序：小桃预定单 / 预订单小桃；取消单标题同理（如「取消单小竹」）
-      const titleTypeWord = '(?:预[订定]单|修改单|改单|取消单)';
+      const titleTypeWord = '(?:预[订定]单修改|修改预[订定]单|预[订定]单取消|取消预[订定]单|预[订定]单|修改单|改单|取消单)';
       const titleSalesBeforeMatch = typeTitleLine.match(new RegExp(`^(.+?)(?:雪服|滑雪服)?${titleTypeWord}(?:[（(][^）)]*[）)])?(?:[：:]?\\s*)$`));
       const titleSalesAfterMatch = typeTitleLine.match(new RegExp(`^${titleTypeWord}(?:[（(][^）)]*[）)])?\\s*[：:]?\\s*(.+?)\\s*(?:[（(][^）)]*[）)])?$`));
       const titleSales = (titleSalesBeforeMatch ? titleSalesBeforeMatch[1] : titleSalesAfterMatch ? titleSalesAfterMatch[1] : '').trim();
       // 订单类型：明确字段优先（取消单 > 预订单 > 修改单），其次看标题，最后默认预订单
       const explicitType = text(fields['订单类型'] || fields['单据类型'] || fields['类型']);
-      const titleIsModify = /修改单|改单/.test(typeTitleLine);
-      const titleIsCancel = /取消单/.test(typeTitleLine);
+      const titleIsModify = /修改单|改单|预[订定]单修改|修改预[订定]单/.test(typeTitleLine);
+      const titleIsCancel = /取消单|预[订定]单取消|取消预[订定]单/.test(typeTitleLine);
       let orderType = '预订单';
       if (/取消/.test(explicitType)) orderType = '取消单';
       else if (/预[订定]/.test(explicitType)) orderType = '预订单';
@@ -350,6 +353,22 @@ function normalizeDate(value) {
       const packageText = fields['套餐包含内容'] || fields['套餐内容'] || fields['套餐'] || fields['包含'] || fields['包含内容'] || fields['内容'] || '';
       const orderStatus = fields['订单状态'] || '';
       const priceText = fields['价格'] || fields['费用'] || '';
+      // 兼容无冒号的简写：「定金80」「尾款120店里付」「返佣0」分别解析到分销付款、客户付款、分销返佣。
+      // 含等号的价格/费用算式行（如「费用：定金80+尾款120=200」「价格：50*2=100」）由价格算式处理，
+      // 排除以免把 50*2=100 误取成 50；不含等号的费用/价格行（如「费用：定金80  尾款120店里付」）
+      // 仍需参与定金/尾款简写提取，让定金归分销付款、尾款归客户付款。
+      const amountSourceText = String(raw || '').split('\n')
+        .filter(line => !(/^\s*(?:价格|费用|金额)\s*[:：]/.test(line) && /=/.test(line)))
+        .join('\n');
+      const extractInlineAmount = keyword => {
+        const m = amountSourceText.match(new RegExp(keyword + '\\s*[:：]?\\s*([0-9]+(?:\\.[0-9]+)?)'));
+        return m ? Number(m[1]) : null;
+      };
+      const depositAmount = extractInlineAmount('定金');
+      const tailPaymentAmount = extractInlineAmount('尾款');
+      const inlineCommission = extractInlineAmount('返佣');
+      // 文案同时出现「定金」和「尾款」时：定金不再计入任何字段，客户付款只取尾款金额，分销付款写 0
+      const hasBothDepositAndTail = /定金/.test(String(raw || '')) && /尾款/.test(String(raw || ''));
       // 费用可能写成多段算式「60*2=120+60=180」，总额是最后一个等号后的数。
       const equalsMatches = [...priceText.matchAll(/=\s*([0-9]+(?:\.[0-9]+)?)/g)];
       const amountMatch = (equalsMatches.length ? equalsMatches[equalsMatches.length - 1] : null)
@@ -367,14 +386,23 @@ function normalizeDate(value) {
       let paid;
       if (distributionAmount !== null) {
         paid = distributionAmount;
+      } else if (hasBothDepositAndTail) {
+        // 定金与尾款同时出现：定金不再计入，分销付款写 0，客户付款只取尾款
+        paid = 0;
+      } else if (depositAmount !== null) {
+        // 只写了「定金」（没有尾款）时，定金归入分销付款
+        paid = depositAmount;
       } else {
         // 没解析到金额时留空，不再写 '-'
         paid = isBalancePayment ? '' : (amountMatch ? Number(amountMatch[1]) : (isUnpaid ? '' : (priceText ? '已付款' : '')));
       }
       // 分销返佣：优先取“分销返佣”字段，其次兼容“返佣”；字段未写时也从整段文案兜底提取
+      // 记录字段是否明确出现：写了字段但值为空时，覆盖模式要清空 Excel 原值；完全没写字段才保留原值
+      const commissionFieldPresent = /(?:分销返佣|返佣)\s*[：:]/.test(String(raw || ''));
       const commissionRaw = fields['分销返佣'] || fields['返佣'] || '';
       const commissionLabelMatch = String(raw || '').match(/(?:分销返佣|返佣)\s*[：:]?\s*([^\n]*)/);
       const distributionCommission = extractAmount(commissionRaw)
+        ?? (inlineCommission !== null ? inlineCommission : null)
         ?? (commissionLabelMatch ? extractAmount(commissionLabelMatch[1]) : null)
         ?? '';
       // 客户付款：优先取明确字段（兼容“客户付款(尾款)”和单独“尾款”）；
@@ -387,6 +415,10 @@ function normalizeDate(value) {
       const customerPaymentText = cleanFieldValue(customerPaymentRaw);
       const customerPaymentAmount = extractAmount(customerPaymentRaw);
       let customerPayment = customerPaymentAmount !== null ? customerPaymentAmount : customerPaymentText;
+      if (customerPayment === '' && tailPaymentAmount !== null) {
+        // 文案写了「尾款」时，尾款归入客户付款
+        customerPayment = tailPaymentAmount;
+      }
       if (customerPayment === '' && isBalancePayment) {
         customerPayment = amountMatch ? Number(amountMatch[1]) : priceText;
       }
@@ -402,7 +434,8 @@ function normalizeDate(value) {
       const reportSales = reportSalesMatch ? reportSalesMatch[1] : (fields['报单'] || '');
       return {
         orderType,
-        sales: cleanName(fields['销售人员'] || fields['销售'] || fields['客服人员'] || fields['客服'] || reportSales || titleSales),
+        // 修改单不从标题推断销售人员，避免把标题里的「修改」或客户姓名误当成销售
+        sales: cleanName(fields['销售人员'] || fields['销售'] || fields['客服人员'] || fields['客服'] || reportSales || (orderType === '修改单' ? '' : titleSales)),
         booked,
         returned,
         days: dateDiffInclusive(booked, returned),
@@ -415,6 +448,7 @@ function normalizeDate(value) {
         received: paid,
         customerPayment,
         distributionCommission,
+        commissionFieldPresent,
         notes: noteText,
         status: displayStatus,
         price: priceText,
@@ -572,7 +606,7 @@ function clearPreview() {
       return !!findMatchingRow(order, sheetData, sharedRoot);
     }
 
-    // 按表头文字定位列字母，找到「是否取消单」列；表头改名或移动时也能适配
+    // 按表头文字定位列字母，找到「订单状态」列；表头改名或移动时也能适配
     function findColumnByHeader(headerText, sheetData, sharedRoot) {
       const headerRow = findByLocalName(sheetData, 'row').find(row => Number(row.getAttribute('r')) === 1);
       if (!headerRow) return '';
@@ -584,13 +618,15 @@ function clearPreview() {
       return '';
     }
 
-    // 取消单：只在匹配到的订单行写入「是否取消单=是」，其余字段保持原值不动
+    // 取消单：只在匹配到的订单行写入「订单状态=已取消」，其余字段保持原值不动
     async function markOrderCancelled(targetRow, loadedDetails) {
       const { zip, workbookDoc, sheetPath, sheetDoc, sharedDoc, sharedRoot, sheetData } = loadedDetails;
       const shared = value => addSharedString(sharedDoc, sharedRoot, value);
-      const cancelColumn = findColumnByHeader('是否取消单', sheetData, sharedRoot);
+      // 优先按新表头「订单状态」定位，兼容旧表头「是否取消单」
+      const cancelColumn = findColumnByHeader('订单状态', sheetData, sharedRoot)
+        || findColumnByHeader('是否取消单', sheetData, sharedRoot);
       if (!cancelColumn) {
-        throw new Error('Excel 中未找到「是否取消单」列，请确认表头后重试');
+        throw new Error('Excel 中未找到「订单状态」列，请确认表头后重试');
       }
       const rowNumber = Number(targetRow.getAttribute('r'));
       const ref = `${cancelColumn}${rowNumber}`;
@@ -603,7 +639,7 @@ function clearPreview() {
       while (cell.firstChild) cell.removeChild(cell.firstChild);
       cell.setAttribute('t', 's');
       const valueNode = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'v');
-      valueNode.textContent = String(shared('是'));
+      valueNode.textContent = String(shared('已取消'));
       cell.appendChild(valueNode);
       const serializer = new XMLSerializer();
       zip.file(sheetPath, serializer.serializeToString(sheetDoc));
@@ -676,11 +712,11 @@ function clearPreview() {
         notesHeaderValue.textContent = String(shared('备注'));
         notesHeaderCell.appendChild(notesHeaderValue);
       }
-      // 预览字段实际写入的列；覆盖模式下其余列（如押金 T、退回 U、是否取消单 X）保留原值
+      // 预览字段实际写入的列；覆盖模式下其余列（如押金 T、退回 U、订单状态 X）保留原值
       const managedColumns = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'S', 'V', 'W']);
       // 客户付款、分销返佣没解析到时，覆盖模式保留 Excel 中已有的值
       if (order.customerPayment !== '' && order.customerPayment !== null && order.customerPayment !== undefined) managedColumns.add('O');
-      if (order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) managedColumns.add('R');
+      if ((order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) || order.commissionFieldPresent) managedColumns.add('R');
       const cellMap = new Map();
       for (const cell of Array.from(newRow.getElementsByTagNameNS('*', 'c'))) {
         const originalRef = cell.getAttribute('r') || '';
@@ -740,7 +776,7 @@ function clearPreview() {
       else if (order.received) setCell('N', shared(order.received), { type: 's' });
       if (typeof order.customerPayment === 'number') setCell('O', order.customerPayment);
       else if (order.customerPayment) setCell('O', shared(order.customerPayment), { type: 's' });
-      if (order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) {
+      if ((order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) || order.commissionFieldPresent) {
         setCell('R', order.distributionCommission);
       }
       // 预计算三个公式的缓存值，避免不重算公式的查看器把结果误显示为 0。
@@ -754,20 +790,30 @@ function clearPreview() {
       const nCell = numOrBlank(order.received);
       const oCell = numOrBlank(order.customerPayment);
       const hCell = numOrBlank(order.quantity);
+      const cCell = numOrBlank(order.days);
       const rCell = numOrBlank(order.distributionCommission);
       const textCell = c => !c.blank && c.num === null;
       // 店内实收 Q = 分销付款 N + 客户付款 O
       const qVal = (textCell(nCell) || textCell(oCell)) ? null : nCell.num + oCell.num;
-      // 套均 P = 分销付款 N / 套数 H
-      const pVal = (textCell(nCell) || textCell(hCell) || hCell.num === 0) ? null : nCell.num / hCell.num;
       // 营业额 S = 店内实收 Q - 分销返佣 R
       const sVal = (qVal === null || textCell(rCell)) ? null : qVal - rCell.num;
+      // 套均 P = (店内实收 Q - 分销返佣 R) / 雪服套数 H / 天数 C
+      const pVal = (sVal === null || textCell(hCell) || hCell.num === 0 || textCell(cCell) || cCell.num === 0) ? null : sVal / hCell.num / cCell.num;
       const cacheOr = v => v === null ? '' : v;
-      setCell('P', '', { formula: `IFERROR(N${newRowNumber}/H${newRowNumber},"")`, cached: cacheOr(pVal) });
+      setCell('P', '', { formula: `IFERROR((Q${newRowNumber}-R${newRowNumber})/H${newRowNumber}/C${newRowNumber},"")`, cached: cacheOr(pVal) });
       setCell('Q', '', { formula: `IFERROR(N${newRowNumber}+O${newRowNumber},"")`, cached: cacheOr(qVal) });
       setCell('S', '', { formula: `IFERROR(Q${newRowNumber}-R${newRowNumber},"")`, cached: cacheOr(sVal) });
       if (order.packageContent) setCell('V', shared(order.packageContent), { type: 's' });
       setCell('W', shared(order.notes), { type: 's' });
+
+      // 按列顺序重排 <c>：覆盖写入时 R 可能先于 P/Q 创建，Excel 打开乱序单元格会忽略公式，
+      // 编辑栏显示空，保存后甚至丢掉这些单元格。这里统一按列号排序后再落盘。
+      const orderedCells = Array.from(newRow.getElementsByTagNameNS('*', 'c')).sort((a, b) => {
+        const ca = (a.getAttribute('r') || '').match(/[A-Z]+/)?.[0] || '';
+        const cb = (b.getAttribute('r') || '').match(/[A-Z]+/)?.[0] || '';
+        return columnNumber(ca) - columnNumber(cb);
+      });
+      orderedCells.forEach(cell => newRow.appendChild(cell));
 
       if (overwrite) {
         // 目标行已存在于工作表中，只需就地更新，不再新增或移动行
@@ -866,12 +912,13 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
       const updateButton = $('updateBtn');
       updateButton.disabled = true;
       try {
-        if (!latestParsed) parseAndPreview();
+        // 总是按当前文本框内容重新解析，避免修改文案后没点“解析并预览”就更新，仍用旧结果覆盖
+        parseAndPreview();
         if (!latestParsed) return;
         setStatus('正在回写默认 TMSnowsuitReservationRecord.xlsx。', 'success');
         const result = await updateWorkbookFile(latestParsed);
         const action = result.mode === 'cancel'
-          ? '已将匹配订单的「是否取消单」标记为“是”'
+          ? '已将匹配订单的「订单状态」标记为“已取消”'
           : (result.mode === 'overwrite' ? '已按客户姓名和手机号覆盖匹配的订单' : '订单已写入');
         setStatus(`${result.fileName} 已更新，${action}“订单明细”。`, 'success');
       } catch (error) {
