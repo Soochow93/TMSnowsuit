@@ -57,7 +57,7 @@
     .kv { padding: 11px 12px; border-radius: 12px; background: var(--soft); }
     .kv span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
     .kv b { display: block; font-size: 14px; overflow-wrap: anywhere; }
-    .notes { padding: 13px; border: 1px dashed #cdd6eb; border-radius: 13px; background: #fbfcff; color: #3f4e68; font-size: 13px; line-height: 1.65; }
+    .notes { padding: 13px; border: 1px dashed #cdd6eb; border-radius: 13px; background: #fbfcff; color: #3f4e68; font-size: 13px; line-height: 1.65; white-space: pre-line; }
     .status { margin-top: 14px; padding: 11px 13px; border-radius: 11px; display: none; font-size: 13px; }
     .status.show { display: block; }
     .status.success { color: var(--success); background: #eaf8f2; }
@@ -261,10 +261,11 @@ function normalizeDate(value) {
       const orderTypeMarker = /取消单|预[订定]单取消|取消预[订定]单|修改单|改单|预[订定]单/;
       const fields = {};
       const styleLines = [];
-      // 这些字段的值常写在冒号下一行：客户姓名/手机号、日期、套餐清单。这里记录待续写的字段。
+      // 这些字段的值常写在冒号下一行：客户姓名/手机号、日期、套餐清单、备注。这里记录待续写的字段。
       const multilineFieldKeys = ['名字手机号', '姓名手机号', '客户信息', '客户姓名', '姓名', '手机号',
         '预订日期', '预约日期', '预定日期', '归还日期', '取回日期',
-        '套餐包含内容', '套餐内容', '套餐', '包含', '包含内容', '内容'];
+        '套餐包含内容', '套餐内容', '套餐', '包含', '包含内容', '内容',
+        '备注', '订单备注', '客户备注', '备注说明', '备注信息'];
       let continuationKey = null;
       let inStyles = false;
       let hasStyleSection = false;
@@ -294,10 +295,12 @@ function normalizeDate(value) {
           const value = match[2].trim();
           // 同名字段后出现空值/模板提示语时保留先前的真实值；有效值仍可正常覆盖。
           if (!isPlaceholderValue(value) || !(key in fields)) fields[key] = value;
-          continuationKey = multilineFieldKeys.includes(key) && !value ? key : null;
+          continuationKey = multilineFieldKeys.includes(normalizeFieldKey(key)) && !value ? key : null;
           continue;
         }
         if (continuationKey) {
+          // 模板尾部的提示语（如「如果有需要返的请填写…」）不并入字段值
+          if (isPlaceholderValue(line)) continue;
           const previous = fields[continuationKey] || '';
           fields[continuationKey] = previous ? `${previous}\n${line}` : line;
           continue;
@@ -361,12 +364,18 @@ function normalizeDate(value) {
         .filter(line => !(/^\s*(?:价格|费用|金额)\s*[:：]/.test(line) && /=/.test(line)))
         .join('\n');
       const extractInlineAmount = keyword => {
-        const m = amountSourceText.match(new RegExp(keyword + '\\s*[:：]?\\s*([0-9]+(?:\\.[0-9]+)?)'));
+        const normalized = amountSourceText
+          .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+          .replace(/[．。]/g, '.');
+        const m = normalized.match(new RegExp(keyword + '\\s*[:：]?\\s*[￥¥$]?\\s*([0-9]+(?:\\.[0-9]+)?)'));
         return m ? Number(m[1]) : null;
       };
       const depositAmount = extractInlineAmount('定金');
       const tailPaymentAmount = extractInlineAmount('尾款');
       const inlineCommission = extractInlineAmount('返佣');
+      // 兼容无冒号简写：「分销付款 60」「分销 60」「客户付款 40」，优先级低于带冒号的明确字段
+      const inlineDistribution = extractInlineAmount('分销付款') ?? extractInlineAmount('分销');
+      const inlineCustomerPayment = extractInlineAmount('客户付款') ?? extractInlineAmount('客户支付') ?? extractInlineAmount('顾客付款');
       // 文案同时出现「定金」和「尾款」时：定金不再计入任何字段，客户付款只取尾款金额，分销付款写 0
       const hasBothDepositAndTail = /定金/.test(String(raw || '')) && /尾款/.test(String(raw || ''));
       // 费用可能写成多段算式「60*2=120+60=180」，总额是最后一个等号后的数。
@@ -382,7 +391,8 @@ function normalizeDate(value) {
       const distributionPaymentKey = distributionPaymentAliases
         .map(alias => Object.keys(fields).find(key => normalizeFieldKey(key) === alias && cleanFieldValue(fields[key]) !== ''))
         .find(Boolean);
-      const distributionAmount = extractAmount(distributionPaymentKey ? fields[distributionPaymentKey] : '');
+      const distributionAmount = extractAmount(distributionPaymentKey ? fields[distributionPaymentKey] : '')
+        ?? (inlineDistribution !== null ? inlineDistribution : null);
       let paid;
       if (distributionAmount !== null) {
         paid = distributionAmount;
@@ -415,6 +425,10 @@ function normalizeDate(value) {
       const customerPaymentText = cleanFieldValue(customerPaymentRaw);
       const customerPaymentAmount = extractAmount(customerPaymentRaw);
       let customerPayment = customerPaymentAmount !== null ? customerPaymentAmount : customerPaymentText;
+      if (customerPayment === '' && inlineCustomerPayment !== null) {
+        // 无冒号简写「客户付款 40」优先于尾款/到店付兜底
+        customerPayment = inlineCustomerPayment;
+      }
       if (customerPayment === '' && tailPaymentAmount !== null) {
         // 文案写了「尾款」时，尾款归入客户付款
         customerPayment = tailPaymentAmount;
@@ -426,7 +440,9 @@ function normalizeDate(value) {
       const phone = fields['手机号'] || extractPhone(combinedContact);
       const styleText = normalizeStyleText(styleLines.filter(Boolean).join('、')) || (hasStyleSection ? '到店选款' : '');
       const displayStatus = orderStatus || (isUnpaid ? '待到店支付' : '');
-      const noteText = text(fields['备注']).replace(/^备注[：:]\s*/, '').trim();
+      const noteAliases = ['备注', '订单备注', '客户备注', '备注说明', '备注信息'];
+      const noteKey = Object.keys(fields).find(key => noteAliases.includes(normalizeFieldKey(key)));
+      const noteText = text(noteKey ? fields[noteKey] : '').replace(/^(?:订单备注|客户备注|备注说明|备注信息|备注)[：:]\s*/, '').trim();
       // 「屁屁报单：」这类写法里，报单人就是销售；优先于从标题里猜（标题常含门店名）。
       const reportSalesMatch = Object.keys(fields)
         .map(key => normalizeFieldKey(key).match(/^(.+)报单$/))
