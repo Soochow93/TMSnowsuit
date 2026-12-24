@@ -329,19 +329,28 @@ function normalizeDate(value) {
           titleCandidates.push(line);
         }
       }
-      const cancelTitleLine = titleCandidates.find(line => /取消单|预[订定]单取消|取消预[订定]单/.test(line));
-      const modifyTitleLine = titleCandidates.find(line => /修改单|改单|预[订定]单修改|修改预[订定]单/.test(line));
+      // 括号备注里的类型词也参与识别，如「预定单（修改）」「预订单(取消)」
+      const bracketCancel = /[（(][^）)]*取消[^）)]*[）)]/;
+      const bracketModify = /[（(][^）)]*(?:修改|改单)[^）)]*[）)]/;
+      const cancelTitleLine = titleCandidates.find(line => /取消单|预[订定]单取消|取消预[订定]单/.test(line) || bracketCancel.test(line));
+      const modifyTitleLine = titleCandidates.find(line => /修改单|改单|预[订定]单修改|修改预[订定]单/.test(line) || bracketModify.test(line));
       const preTitleLine = titleCandidates.find(line => /预[订定]单/.test(line));
       const typeTitleLine = cancelTitleLine || modifyTitleLine || preTitleLine || titleLine;
       // 标题销售兼容两种顺序：小桃预定单 / 预订单小桃；取消单标题同理（如「取消单小竹」）
-      const titleTypeWord = '(?:预[订定]单修改|修改预[订定]单|预[订定]单取消|取消预[订定]单|预[订定]单|修改单|改单|取消单)';
-      const titleSalesBeforeMatch = typeTitleLine.match(new RegExp(`^(.+?)(?:雪服|滑雪服)?${titleTypeWord}(?:[（(][^）)]*[）)])?(?:[：:]?\\s*)$`));
-      const titleSalesAfterMatch = typeTitleLine.match(new RegExp(`^${titleTypeWord}(?:[（(][^）)]*[）)])?\\s*[：:]?\\s*(.+?)\\s*(?:[（(][^）)]*[）)])?$`));
-      const titleSales = (titleSalesBeforeMatch ? titleSalesBeforeMatch[1] : titleSalesAfterMatch ? titleSalesAfterMatch[1] : '').trim();
+      // 改单前加负向后顾，避免「修改单」被拆成「修」+「改单」误当销售
+      const titleTypeWord = '(?:预[订定]单修改|修改预[订定]单|预[订定]单取消|取消预[订定]单|预[订定]单|修改单|(?<!修)改单|取消单)';
+      // 推断销售前先剥离纯类型/状态括号（如「预定单（修改）」「预订单（已付款）」），
+      // 避免括号里的「修改」「取消」「已付款」被误当成销售人员
+      const salesTitleLine = typeTitleLine.replace(/[（(]\s*(?:修改单?|改单|取消单?|已取消|已付款|未付款)\s*[）)]/g, '');
+      const titleSalesBeforeMatch = salesTitleLine.match(new RegExp(`^(.+?)(?:雪服|滑雪服)?${titleTypeWord}(?:[（(][^）)]*[）)])?(?:[：:]?\\s*)$`));
+      const titleSalesAfterMatch = salesTitleLine.match(new RegExp(`^${titleTypeWord}(?:[（(][^）)]*[）)])?\\s*[：:]?\\s*(.+?)\\s*(?:[（(][^）)]*[）)])?$`));
+      let titleSales = (titleSalesBeforeMatch ? titleSalesBeforeMatch[1] : titleSalesAfterMatch ? titleSalesAfterMatch[1] : '').trim();
+      // 正则回溯可能让「预订单修改」的「修改」落到销售捕获组，纯类型/状态词不算销售
+      if (/^(?:修改单?|改单|取消单?|已取消|已付款|未付款)$/.test(titleSales)) titleSales = '';
       // 订单类型：明确字段优先（取消单 > 预订单 > 修改单），其次看标题，最后默认预订单
       const explicitType = text(fields['订单类型'] || fields['单据类型'] || fields['类型']);
-      const titleIsModify = /修改单|改单|预[订定]单修改|修改预[订定]单/.test(typeTitleLine);
-      const titleIsCancel = /取消单|预[订定]单取消|取消预[订定]单/.test(typeTitleLine);
+      const titleIsModify = /修改单|改单|预[订定]单修改|修改预[订定]单/.test(typeTitleLine) || bracketModify.test(typeTitleLine);
+      const titleIsCancel = /取消单|预[订定]单取消|取消预[订定]单/.test(typeTitleLine) || bracketCancel.test(typeTitleLine);
       let orderType = '预订单';
       if (/取消/.test(explicitType)) orderType = '取消单';
       else if (/预[订定]/.test(explicitType)) orderType = '预订单';
@@ -450,8 +459,8 @@ function normalizeDate(value) {
       const reportSales = reportSalesMatch ? reportSalesMatch[1] : (fields['报单'] || '');
       return {
         orderType,
-        // 修改单不从标题推断销售人员，避免把标题里的「修改」或客户姓名误当成销售
-        sales: cleanName(fields['销售人员'] || fields['销售'] || fields['客服人员'] || fields['客服'] || reportSales || (orderType === '修改单' ? '' : titleSales)),
+        // 销售人员：显式字段/报单优先，其次按与预订单相同的标题规则推断（修改单同样适用）
+        sales: cleanName(fields['销售人员'] || fields['销售'] || fields['客服人员'] || fields['客服'] || reportSales || titleSales),
         booked,
         returned,
         days: dateDiffInclusive(booked, returned),
