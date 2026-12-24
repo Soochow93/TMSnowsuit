@@ -72,7 +72,7 @@
       <div>
         <div class="eyebrow">SNOW RENTAL · ORDER ENTRY</div>
         <h1>甜妹雪服预订填表工具</h1>
-        <p>粘贴订单文案，自动解析并追加到“订单明细”工作表。</p>
+        <p>粘贴订单文案，自动解析并追加到“明细表”工作表。</p>
       </div>
       <div class="badge">TMSnowsuitReservationRecord · 原文件回写</div>
     </section>
@@ -482,7 +482,7 @@ function normalizeDate(value) {
         ['客户付款', order.customerPayment],
         ['分销返佣', order.distributionCommission ?? ''],
       ];
-      $('previewHint').textContent = '将写入订单明细';
+      $('previewHint').textContent = '将写入明细表';
       $('previewBody').innerHTML = `<div class="summary">${rows.map(([key, value]) => `<div class="kv"><span>${escapeHtml(key)}</span><b>${escapeHtml(value)}</b></div>`).join('')}</div><div class="notes"><b>备注</b><br>${escapeHtml(order.notes || '无')}</div>`;
     }
 
@@ -564,12 +564,16 @@ function clearPreview() {
       return letters.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
     }
 
+    // 订单明细所在工作表：新模板名为「明细表」，兼容旧名「订单明细」
+    const DETAIL_SHEET_NAMES = ['明细表', '订单明细'];
+
     async function loadWorkbookDetails(templateBytes) {
       const zip = await JSZip.loadAsync(templateBytes);
       const workbookDoc = await xmlDoc(zip, 'xl/workbook.xml');
       const relsDoc = await xmlDoc(zip, 'xl/_rels/workbook.xml.rels');
       const workbookSheets = findByLocalName(workbookDoc, 'sheet');
-      const detailSheet = workbookSheets.find(sheet => sheet.getAttribute('name') === '订单明细') || workbookSheets[0];
+      const detailSheet = workbookSheets.find(sheet => DETAIL_SHEET_NAMES.includes(sheet.getAttribute('name'))) || workbookSheets[0];
+      const sheetName = detailSheet.getAttribute('name') || '';
       const relationId = detailSheet.getAttribute('r:id');
       const rels = findByLocalName(relsDoc, 'Relationship');
       const relationship = rels.find(rel => rel.getAttribute('Id') === relationId);
@@ -579,7 +583,7 @@ function clearPreview() {
       const sharedDoc = await xmlDoc(zip, 'xl/sharedStrings.xml');
       const sheetRoot = sheetDoc.documentElement;
       const sheetData = findByLocalName(sheetRoot, 'sheetData')[0];
-      return { zip, workbookDoc, sheetPath, sheetDoc, sharedDoc, sharedRoot: sharedDoc.documentElement, sheetData };
+      return { zip, workbookDoc, sheetPath, sheetName, sheetDoc, sharedDoc, sharedRoot: sharedDoc.documentElement, sheetData };
     }
 
     function getCellValue(cell, sharedRoot) {
@@ -667,7 +671,7 @@ function clearPreview() {
     async function createWorkbook(order, templateBytes, targetRow = null, loadedDetails = null) {
       // 覆盖模式下复用调用方已加载的工作簿，确保 targetRow 与要序列化的 DOM 是同一棵树
       const details = loadedDetails || await loadWorkbookDetails(templateBytes);
-      const { zip, workbookDoc, sheetPath, sheetDoc, sharedDoc, sharedRoot, sheetData } = details;
+      const { zip, workbookDoc, sheetPath, sheetName, sheetDoc, sharedDoc, sharedRoot, sheetData } = details;
       const sheetRoot = sheetDoc.documentElement;
       const rows = findByLocalName(sheetData, 'row');
       const hasValue = row => Array.from(row.getElementsByTagNameNS('*', 'c')).some(cell =>
@@ -787,7 +791,8 @@ function clearPreview() {
       setCell('F', shared(order.sales), { type: 's' });
       setCell('G', shared(order.styles), { type: 's' });
       setCell('H', order.quantity);
-      for (const column of ['I', 'J', 'K', 'L', 'M']) setCell(column, order.accessoryCount);
+      // 头饰（M 列）不按雪服套数自动填充，仅填充头盔、雪镜、手套、护具
+      for (const column of ['I', 'J', 'K', 'L']) setCell(column, order.accessoryCount);
       if (typeof order.received === 'number') setCell('N', order.received);
       else if (order.received) setCell('N', shared(order.received), { type: 's' });
       if (typeof order.customerPayment === 'number') setCell('O', order.customerPayment);
@@ -849,9 +854,16 @@ function clearPreview() {
         const filterEnd = filterRef.match(/:([A-Z]+)(\d+)$/);
         autoFilter.setAttribute('ref', `A1:${filterEnd ? filterEnd[1] : endColumn}${Math.max(Number(filterEnd?.[2] || 0), newRowNumber)}`);
       }
+      // 只更新目标明细表自己的筛选范围，避免误改「每日对账」等其他工作表的定义名称
+      const quotedSheet = `'${sheetName.replace(/'/g, "''")}'`;
+      const filterPrefixes = [`${quotedSheet}!$A$1:$`, `${sheetName}!$A$1:$`];
       for (const definedName of findByLocalName(workbookDoc, 'definedName')) {
-        if (definedName.textContent.includes('订单明细!$A$1:$')) {
-          definedName.textContent = definedName.textContent.replace(/(\$[A-Z]+\$)\d+/, `$1${Math.max(Number(dimensionEnd?.[2] || 0), newRowNumber)}`);
+        if (filterPrefixes.some(prefix => definedName.textContent.includes(prefix))) {
+          // 只更新区域结束行，保留 $A$1 起始行，避免变成 $A$169:$CK$168
+          definedName.textContent = definedName.textContent.replace(
+            /(\$A\$1:\$[A-Z]+\$)\d+/,
+            `$1${Math.max(Number(dimensionEnd?.[2] || 0), newRowNumber)}`
+          );
         }
       }
 
@@ -936,7 +948,7 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
         const action = result.mode === 'cancel'
           ? '已将匹配订单的「订单状态」标记为“已取消”'
           : (result.mode === 'overwrite' ? '已按客户姓名和手机号覆盖匹配的订单' : '订单已写入');
-        setStatus(`${result.fileName} 已更新，${action}“订单明细”。`, 'success');
+        setStatus(`${result.fileName} 已更新，${action}“明细表”。`, 'success');
       } catch (error) {
         if (error?.code === 'DUPLICATE_CUSTOMER') {
           setStatus('该客户已录入，未重复写入 Excel。', 'error');
