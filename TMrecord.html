@@ -700,15 +700,15 @@ function clearPreview() {
         : (emptyRow ? emptyRow.cloneNode(true)
           : sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'row'));
       newRow.setAttribute('r', String(newRowNumber));
-      newRow.setAttribute('spans', '1:24');
+      newRow.setAttribute('spans', '1:25');
 
       const shared = value => addSharedString(sharedDoc, sharedRoot, value);
       const headerRow = rows.find(row => Number(row.getAttribute('r')) === 1);
       if (headerRow) {
-        let packageHeaderCell = Array.from(headerRow.getElementsByTagNameNS('*', 'c')).find(cell => cell.getAttribute('r') === 'V1');
+        let packageHeaderCell = Array.from(headerRow.getElementsByTagNameNS('*', 'c')).find(cell => cell.getAttribute('r') === 'W1');
         if (!packageHeaderCell) {
           packageHeaderCell = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'c');
-          packageHeaderCell.setAttribute('r', 'V1');
+          packageHeaderCell.setAttribute('r', 'W1');
           headerRow.appendChild(packageHeaderCell);
         }
         while (packageHeaderCell.firstChild) packageHeaderCell.removeChild(packageHeaderCell.firstChild);
@@ -717,10 +717,10 @@ function clearPreview() {
         packageHeaderValue.textContent = String(shared('套餐内容'));
         packageHeaderCell.appendChild(packageHeaderValue);
 
-        let customerPaymentHeaderCell = Array.from(headerRow.getElementsByTagNameNS('*', 'c')).find(cell => cell.getAttribute('r') === 'O1');
+        let customerPaymentHeaderCell = Array.from(headerRow.getElementsByTagNameNS('*', 'c')).find(cell => cell.getAttribute('r') === 'P1');
         if (!customerPaymentHeaderCell) {
           customerPaymentHeaderCell = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'c');
-          customerPaymentHeaderCell.setAttribute('r', 'O1');
+          customerPaymentHeaderCell.setAttribute('r', 'P1');
           headerRow.appendChild(customerPaymentHeaderCell);
         }
         while (customerPaymentHeaderCell.firstChild) customerPaymentHeaderCell.removeChild(customerPaymentHeaderCell.firstChild);
@@ -729,10 +729,10 @@ function clearPreview() {
         customerPaymentHeaderValue.textContent = String(shared('客户付款'));
         customerPaymentHeaderCell.appendChild(customerPaymentHeaderValue);
 
-        let notesHeaderCell = Array.from(headerRow.getElementsByTagNameNS('*', 'c')).find(cell => cell.getAttribute('r') === 'W1');
+        let notesHeaderCell = Array.from(headerRow.getElementsByTagNameNS('*', 'c')).find(cell => cell.getAttribute('r') === 'X1');
         if (!notesHeaderCell) {
           notesHeaderCell = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'c');
-          notesHeaderCell.setAttribute('r', 'W1');
+          notesHeaderCell.setAttribute('r', 'X1');
           headerRow.appendChild(notesHeaderCell);
         }
         while (notesHeaderCell.firstChild) notesHeaderCell.removeChild(notesHeaderCell.firstChild);
@@ -741,11 +741,12 @@ function clearPreview() {
         notesHeaderValue.textContent = String(shared('备注'));
         notesHeaderCell.appendChild(notesHeaderValue);
       }
-      // 预览字段实际写入的列；覆盖模式下其余列（如押金 T、退回 U、订单状态 X）保留原值
-      const managedColumns = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'S', 'V', 'W']);
+      // 预览字段实际写入的列；头饰 M、玩具 N 完全不填充（新增留空、覆盖保留原值）；
+      // 覆盖模式下其余列（如头饰 M、玩具 N、押金 U、退回 V、订单状态 Y）保留原值
+      const managedColumns = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'O', 'P', 'Q', 'R', 'T', 'W', 'X']);
       // 客户付款、分销返佣没解析到时，覆盖模式保留 Excel 中已有的值
-      if (order.customerPayment !== '' && order.customerPayment !== null && order.customerPayment !== undefined) managedColumns.add('O');
-      if ((order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) || order.commissionFieldPresent) managedColumns.add('R');
+      if (order.customerPayment !== '' && order.customerPayment !== null && order.customerPayment !== undefined) managedColumns.add('P');
+      if ((order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) || order.commissionFieldPresent) managedColumns.add('S');
       const cellMap = new Map();
       for (const cell of Array.from(newRow.getElementsByTagNameNS('*', 'c'))) {
         const originalRef = cell.getAttribute('r') || '';
@@ -757,7 +758,7 @@ function clearPreview() {
         while (cell.firstChild) cell.removeChild(cell.firstChild);
         cell.removeAttribute('t');
       }
-      const fallbackStyles = { A: 31, B: 31, C: 31, D: 24, F: 24, G: 34, H: 31, I: 24, J: 24, K: 24, L: 24, M: 24, N: 31, O: 31, R: 31, S: 24, V: 38, W: 38 };
+      const fallbackStyles = { A: 31, B: 31, C: 31, D: 24, F: 24, G: 34, H: 31, I: 24, J: 24, K: 24, L: 24, O: 31, P: 31, Q: 31, R: 31, S: 31, T: 24, W: 38, X: 38 };
       const getCell = column => {
         if (cellMap.has(column)) return cellMap.get(column);
         const cell = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'c');
@@ -800,14 +801,14 @@ function clearPreview() {
       setCell('F', shared(order.sales), { type: 's' });
       setCell('G', shared(order.styles), { type: 's' });
       setCell('H', order.quantity);
-      // 头饰（M 列）不按雪服套数自动填充，仅填充头盔、雪镜、手套、护具
+      // 头饰（M 列）、玩具（N 列）完全不填充（新增留空、覆盖保留原值），仅填充头盔、雪镜、手套、护具
       for (const column of ['I', 'J', 'K', 'L']) setCell(column, order.accessoryCount);
-      if (typeof order.received === 'number') setCell('N', order.received);
-      else if (order.received) setCell('N', shared(order.received), { type: 's' });
-      if (typeof order.customerPayment === 'number') setCell('O', order.customerPayment);
-      else if (order.customerPayment) setCell('O', shared(order.customerPayment), { type: 's' });
+      if (typeof order.received === 'number') setCell('O', order.received);
+      else if (order.received) setCell('O', shared(order.received), { type: 's' });
+      if (typeof order.customerPayment === 'number') setCell('P', order.customerPayment);
+      else if (order.customerPayment) setCell('P', shared(order.customerPayment), { type: 's' });
       if ((order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) || order.commissionFieldPresent) {
-        setCell('R', order.distributionCommission);
+        setCell('S', order.distributionCommission);
       }
       // 预计算三个公式的缓存值，避免不重算公式的查看器把结果误显示为 0。
       // Excel 规则：空单元格参与四则运算按 0 处理；非数字文本参与运算得 #VALUE!，
@@ -817,26 +818,26 @@ function clearPreview() {
         if (typeof v === 'number' && Number.isFinite(v)) return { blank: false, num: v };
         return { blank: false, num: null };
       };
-      const nCell = numOrBlank(order.received);
-      const oCell = numOrBlank(order.customerPayment);
+      const oCell = numOrBlank(order.received);
+      const pCell = numOrBlank(order.customerPayment);
       const hCell = numOrBlank(order.quantity);
       const cCell = numOrBlank(order.days);
-      const rCell = numOrBlank(order.distributionCommission);
+      const sCell = numOrBlank(order.distributionCommission);
       const textCell = c => !c.blank && c.num === null;
-      // 店内实收 Q = 分销付款 N + 客户付款 O
-      const qVal = (textCell(nCell) || textCell(oCell)) ? null : nCell.num + oCell.num;
-      // 营业额 S = 店内实收 Q - 分销返佣 R
-      const sVal = (qVal === null || textCell(rCell)) ? null : qVal - rCell.num;
-      // 套均 P = (店内实收 Q - 分销返佣 R) / 雪服套数 H / 天数 C
-      const pVal = (sVal === null || textCell(hCell) || hCell.num === 0 || textCell(cCell) || cCell.num === 0) ? null : sVal / hCell.num / cCell.num;
+      // 店内实收 R = 分销付款 O + 客户付款 P
+      const rVal = (textCell(oCell) || textCell(pCell)) ? null : oCell.num + pCell.num;
+      // 营业额 T = 店内实收 R - 分销返佣 S
+      const tVal = (rVal === null || textCell(sCell)) ? null : rVal - sCell.num;
+      // 套均 Q = (店内实收 R - 分销返佣 S) / 雪服套数 H / 天数 C
+      const qVal = (tVal === null || textCell(hCell) || hCell.num === 0 || textCell(cCell) || cCell.num === 0) ? null : tVal / hCell.num / cCell.num;
       const cacheOr = v => v === null ? '' : v;
-      setCell('P', '', { formula: `IFERROR((Q${newRowNumber}-R${newRowNumber})/H${newRowNumber}/C${newRowNumber},"")`, cached: cacheOr(pVal) });
-      setCell('Q', '', { formula: `IFERROR(N${newRowNumber}+O${newRowNumber},"")`, cached: cacheOr(qVal) });
-      setCell('S', '', { formula: `IFERROR(Q${newRowNumber}-R${newRowNumber},"")`, cached: cacheOr(sVal) });
-      if (order.packageContent) setCell('V', shared(order.packageContent), { type: 's' });
-      setCell('W', shared(order.notes), { type: 's' });
+      setCell('Q', '', { formula: `IFERROR((R${newRowNumber}-S${newRowNumber})/H${newRowNumber}/C${newRowNumber},"")`, cached: cacheOr(qVal) });
+      setCell('R', '', { formula: `IFERROR(O${newRowNumber}+P${newRowNumber},"")`, cached: cacheOr(rVal) });
+      setCell('T', '', { formula: `IFERROR(R${newRowNumber}-S${newRowNumber},"")`, cached: cacheOr(tVal) });
+      if (order.packageContent) setCell('W', shared(order.packageContent), { type: 's' });
+      setCell('X', shared(order.notes), { type: 's' });
 
-      // 按列顺序重排 <c>：覆盖写入时 R 可能先于 P/Q 创建，Excel 打开乱序单元格会忽略公式，
+      // 按列顺序重排 <c>：覆盖写入时 S 可能先于 Q/R 创建，Excel 打开乱序单元格会忽略公式，
       // 编辑栏显示空，保存后甚至丢掉这些单元格。这里统一按列号排序后再落盘。
       const orderedCells = Array.from(newRow.getElementsByTagNameNS('*', 'c')).sort((a, b) => {
         const ca = (a.getAttribute('r') || '').match(/[A-Z]+/)?.[0] || '';
@@ -851,10 +852,10 @@ function clearPreview() {
       else sheetData.appendChild(newRow);
 
       const dimension = findByLocalName(sheetRoot, 'dimension')[0];
-      const currentDimension = dimension?.getAttribute('ref') || `A1:X${newRowNumber}`;
+      const currentDimension = dimension?.getAttribute('ref') || `A1:Y${newRowNumber}`;
       const dimensionEnd = currentDimension.match(/:([A-Z]+)(\d+)$/);
-      const currentEndColumn = dimensionEnd ? dimensionEnd[1] : 'X';
-      const endColumn = columnNumber(currentEndColumn) >= columnNumber('X') ? currentEndColumn : 'X';
+      const currentEndColumn = dimensionEnd ? dimensionEnd[1] : 'Y';
+      const endColumn = columnNumber(currentEndColumn) >= columnNumber('Y') ? currentEndColumn : 'Y';
       const endRow = Math.max(Number(dimensionEnd?.[2] || 0), newRowNumber);
       if (dimension) dimension.setAttribute('ref', `A1:${endColumn}${endRow}`);
       const autoFilter = findByLocalName(sheetRoot, 'autoFilter')[0];
