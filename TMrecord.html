@@ -167,6 +167,13 @@ function normalizeDate(value) {
       return input;
     }
 
+    // 将 normalizeDate 产出的 "YYYY.M.D" 转为 Excel 日期序列号（1900 日期系统，以 1899-12-30 为第 0 天）
+    function dateSerial(value) {
+      const match = text(value).match(/(\d{4})\.(\d{1,2})\.(\d{1,2})/);
+      if (!match) return '';
+      return Math.round((Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) - Date.UTC(1899, 11, 30)) / 86400000);
+    }
+
     function dateDiffInclusive(start, end) {
       const toDate = (value) => {
         const match = text(value).match(/(\d{4})\.(\d{1,2})\.(\d{1,2})/);
@@ -225,23 +232,44 @@ function normalizeDate(value) {
       return match ? Number(match[0]) : null;
     }
 
-    // 金额字段常写成算式，如「150×4=600」「40×4=160」「60+60+40=160」。
-    // 这种情况要取等号右边的结果，不能把 ×、= 去掉后拼成 1504600 / 404160。
+    // 金额算式中的符号统一：全角数字/小数点/等号、常见乘号与数字间的 x/X。
+    function normalizeAmountText(value) {
+      return text(value)
+        .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+        .replace(/[．。]/g, '.')
+        .replace(/＝/g, '=')
+        .replace(/[×✕✖＊]/g, '*')
+        .replace(/([0-9])\s*[xX]\s*([0-9])/g, '$1*$2');
+    }
+
+    // 金额算式求值：有等号取最后一个等号后的结果；
+    // 无等号但为纯数字与 + / * 组成的算式（如「60*2」）直接计算，否则返回 null。
+    function evalAmountExpression(expr) {
+      const s = normalizeAmountText(expr).replace(/\s+/g, '');
+      const eqParts = s.split('=');
+      if (eqParts.length > 1) {
+        const result = eqParts[eqParts.length - 1].match(/\d+(?:\.\d+)?/);
+        if (result) return Number(result[0]);
+      }
+      if (!/^\d+(?:\.\d+)?(?:[+*]\d+(?:\.\d+)?)*$/.test(s)) return null;
+      return s.split('+').reduce((sum, term) => sum + term.split('*').reduce((a, b) => a * Number(b), 1), 0);
+    }
+
+    // 金额字段常写成算式，如「150×4=600」「40×4=160」「60+60+40=160」「60*2」。
+    // 有等号时取等号右边的结果，不能把 ×、= 去掉后拼成 1504600 / 404160；
+    // 无等号的纯算式（如「60*2」）直接算出结果，否则沿用原规则取第一个数字。
     function extractAmount(value) {
       const raw = text(value);
       if (!raw) return null;
-      // 统一全角数字与全角等号；乘号具体写法不重要，只按最后一个“=”定位结果。
-      const normalized = raw
-        .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-        .replace(/[．。]/g, '.')
-        .replace(/＝/g, '=');
+      const normalized = normalizeAmountText(raw);
       const eqIndex = normalized.lastIndexOf('=');
       if (eqIndex >= 0) {
         const result = normalized.slice(eqIndex + 1).match(/\d+(?:\.\d+)?/);
         if (result) return Number(result[0]);
       }
-      // 没有等号时沿用原规则：清洗后取第一个数字。
-      return extractNumber(raw);
+      const expr = normalized.match(/\d+(?:\.\d+)?(?:\s*[+*]\s*\d+(?:\.\d+)?)*/);
+      const computed = expr ? evalAmountExpression(expr[0]) : null;
+      return computed !== null ? computed : extractNumber(raw);
     }
 
     // 字段名可能带括号备注，如“客户付款(尾款)”，这里只按主字段名匹配
@@ -262,11 +290,14 @@ function normalizeDate(value) {
       const fields = {};
       const styleLines = [];
       // 这些字段的值常写在冒号下一行：客户姓名/手机号、日期、套餐清单、备注。这里记录待续写的字段。
-      const multilineFieldKeys = ['名字手机号', '姓名手机号', '客户信息', '客户姓名', '姓名', '手机号',
+      const contactFieldKeys = ['名字手机号', '姓名手机号', '客户信息', '客户姓名', '姓名', '手机号'];
+      const multilineFieldKeys = [...contactFieldKeys,
         '预订日期', '预约日期', '预定日期', '归还日期', '取回日期',
         '套餐包含内容', '套餐内容', '套餐', '包含', '包含内容', '内容',
         '备注', '订单备注', '客户备注', '备注说明', '备注信息'];
       let continuationKey = null;
+      // 联系字段写了名字但没写手机号时，只接收含手机号的续行，避免把标题/款式误并入姓名
+      let awaitingPhoneKey = null;
       let inStyles = false;
       let hasStyleSection = false;
       for (const line of lines) {
@@ -275,6 +306,7 @@ function normalizeDate(value) {
         if (styleHeader) {
           inStyles = true;
           continuationKey = null;
+          awaitingPhoneKey = null;
           hasStyleSection = true;
           const inlineStyle = styleHeader[1].replace(/^\d+\s*[.、)]?\s*/, '').trim();
           // 整段文案粘进「意向款式尺码：」时标题会落在这里，不能当成款式写入
@@ -285,22 +317,32 @@ function normalizeDate(value) {
         if (storeSelection) {
           inStyles = false;
           continuationKey = null;
+          awaitingPhoneKey = null;
           styleLines.push(storeSelection[1] ? `到店选款：${storeSelection[1]}` : '到店选款');
           continue;
         }
         const match = line.match(/^([^：:]+)[：:]\s*(.*)$/);
         if (match) {
           inStyles = false;
+          awaitingPhoneKey = null;
           const key = match[1].trim();
           const value = match[2].trim();
           // 同名字段后出现空值/模板提示语时保留先前的真实值；有效值仍可正常覆盖。
           if (!isPlaceholderValue(value) || !(key in fields)) fields[key] = value;
-          continuationKey = multilineFieldKeys.includes(normalizeFieldKey(key)) && !value ? key : null;
+          const normalizedKey = normalizeFieldKey(key);
+          const contactValue = fields[key] || '';
+          const awaitingPhone = contactFieldKeys.includes(normalizedKey) && contactValue && !/1\d{10}/.test(contactValue);
+          awaitingPhoneKey = awaitingPhone ? key : null;
+          continuationKey = multilineFieldKeys.includes(normalizedKey) && (!value || awaitingPhone) ? key : null;
           continue;
         }
         if (continuationKey) {
           // 模板尾部的提示语（如「如果有需要返的请填写…」）不并入字段值
           if (isPlaceholderValue(line)) continue;
+          if (awaitingPhoneKey === continuationKey) {
+            if (!/1\d{10}/.test(line)) continue;
+            awaitingPhoneKey = null;
+          }
           const previous = fields[continuationKey] || '';
           fields[continuationKey] = previous ? `${previous}\n${line}` : line;
           continue;
@@ -313,9 +355,14 @@ function normalizeDate(value) {
 
       // 客户姓名+手机号写在冒号下一行时，上面的续行逻辑已并入字段值；
       // 这里再保留一道兜底：整段若有独立的手机号行也能识别。
-      const looseContactLine = lines.find(line => /1\d{10}/.test(line) && !/^([^：:]+)[：:]/.test(line))
+      const loosePhoneLine = lines.find(line => /1\d{10}/.test(line) && !/^([^：:]+)[：:]/.test(line))
         || lines.find(line => /1\d{10}/.test(line)) || '';
-      const combinedContact = fields['名字手机号'] || fields['姓名手机号'] || fields['客户信息'] || looseContactLine;
+      const looseContactLine = (loosePhoneLine.match(/^[^：:]+[：:]\s*(.*)$/)?.[1] || loosePhoneLine).trim();
+      let combinedContact = fields['名字手机号'] || fields['姓名手机号'] || fields['客户信息'] || looseContactLine;
+      if (!/1\d{10}/.test(combinedContact)) {
+        const loosePhone = looseContactLine.match(/1\d{10}/);
+        if (loosePhone) combinedContact = `${combinedContact}\n${loosePhone[0]}`;
+      }
       const titleLine = lines.find(line => line) || '';
       // 标题可能在独立行，也可能被整段粘进某个字段值（如「意向款式尺码：取消单小竹」），
       // 两种情况都纳入候选；按 取消单 > 修改单 > 预订单 的优先级取标题。
@@ -372,12 +419,23 @@ function normalizeDate(value) {
       const amountSourceText = String(raw || '').split('\n')
         .filter(line => !(/^\s*(?:价格|费用|金额)\s*[:：]/.test(line) && /=/.test(line)))
         .join('\n');
+      const inlineAmountSource = normalizeAmountText(amountSourceText);
       const extractInlineAmount = keyword => {
-        const normalized = amountSourceText
-          .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-          .replace(/[．。]/g, '.');
-        const m = normalized.match(new RegExp(keyword + '\\s*[:：]?\\s*[￥¥$]?\\s*([0-9]+(?:\\.[0-9]+)?)'));
-        return m ? Number(m[1]) : null;
+        const re = new RegExp(keyword + '\\s*[:：]?\\s*[￥¥$]?\\s*([0-9]+(?:\\.[0-9]+)?[^\\n]*)', 'g');
+        let first = null;
+        let equation = null;
+        for (const m of inlineAmountSource.matchAll(re)) {
+          // 只截取紧邻关键词的算式，遇到中文或其它字段自动截断：
+          // 「定金80+尾款120=200」只取 80；「客户付款60*2=120」取 120。
+          const expr = m[1].match(/^[0-9]+(?:\.[0-9]+)?(?:\s*[+*=]\s*[0-9]+(?:\.[0-9]+)?)*/);
+          if (!expr) continue;
+          const value = evalAmountExpression(expr[0]) ?? extractNumber(m[1]);
+          if (value === null) continue;
+          if (first === null) first = value;
+          // 同一关键词出现多次时，带算式的写法（如「客户付款60*2=120」）优先于单数字
+          if (equation === null && /[+*=]/.test(expr[0])) equation = value;
+        }
+        return equation ?? first;
       };
       const depositAmount = extractInlineAmount('定金');
       const tailPaymentAmount = extractInlineAmount('尾款');
@@ -385,6 +443,12 @@ function normalizeDate(value) {
       // 兼容无冒号简写：「分销付款 60」「分销 60」「客户付款 40」，优先级低于带冒号的明确字段
       const inlineDistribution = extractInlineAmount('分销付款') ?? extractInlineAmount('分销');
       const inlineCustomerPayment = extractInlineAmount('客户付款') ?? extractInlineAmount('客户支付') ?? extractInlineAmount('顾客付款');
+      const hasCustomerPaymentEquation = /客户付款\s*[:：]?\s*[￥¥$]?\s*[0-9]+(?:\.[0-9]+)?(?:\s*[+*=]\s*[0-9]+(?:\.[0-9]+)?)*\s*=/.test(inlineAmountSource)
+        || /客户支付\s*[:：]?\s*[￥¥$]?\s*[0-9]+(?:\.[0-9]+)?(?:\s*[+*=]\s*[0-9]+(?:\.[0-9]+)?)*\s*=/.test(inlineAmountSource)
+        || /顾客付款\s*[:：]?\s*[￥¥$]?\s*[0-9]+(?:\.[0-9]+)?(?:\s*[+*=]\s*[0-9]+(?:\.[0-9]+)?)*\s*=/.test(inlineAmountSource);
+      // 「价格：客户付款60*2=120」这类整行算式里的客户付款，不应误算到分销付款
+      const priceCustomerPaymentLabel = priceText.match(/(?:客户付款|客户支付|顾客付款|客户尾款)[ \t]*[：:]?[ \t]*([^\n]*)/);
+      const priceCustomerPayment = priceCustomerPaymentLabel ? extractAmount(priceCustomerPaymentLabel[1]) : null;
       // 文案同时出现「定金」和「尾款」时：定金不再计入任何字段，客户付款只取尾款金额，分销付款写 0
       const hasBothDepositAndTail = /定金/.test(String(raw || '')) && /尾款/.test(String(raw || ''));
       // 费用可能写成多段算式「60*2=120+60=180」，总额是最后一个等号后的数。
@@ -412,14 +476,17 @@ function normalizeDate(value) {
         // 只写了「定金」（没有尾款）时，定金归入分销付款
         paid = depositAmount;
       } else {
-        // 没解析到金额时留空，不再写 '-'
-        paid = isBalancePayment ? '' : (amountMatch ? Number(amountMatch[1]) : (isUnpaid ? '' : (priceText ? '已付款' : '')));
+        // 没解析到金额时留空，不再写 '-'；价格行本身是客户付款算式时不算分销付款
+        paid = isBalancePayment || priceCustomerPayment !== null
+          ? ''
+          : (amountMatch ? Number(amountMatch[1]) : (isUnpaid ? '' : (priceText ? '已付款' : '')));
       }
       // 分销返佣：优先取“分销返佣”字段，其次兼容“返佣”；字段未写时也从整段文案兜底提取
       // 记录字段是否明确出现：写了字段但值为空时，覆盖模式要清空 Excel 原值；完全没写字段才保留原值
       const commissionFieldPresent = /(?:分销返佣|返佣)\s*[：:]/.test(String(raw || ''));
       const commissionRaw = fields['分销返佣'] || fields['返佣'] || '';
-      const commissionLabelMatch = String(raw || '').match(/(?:分销返佣|返佣)\s*[：:]?\s*([^\n]*)/);
+      // 只在同行取值，避免空的「分销返佣：」跨行抓到下一行的分销付款算式
+      const commissionLabelMatch = String(raw || '').match(/(?:分销返佣|返佣)[ \t]*[：:]?[ \t]*([^\n]*)/);
       const distributionCommission = extractAmount(commissionRaw)
         ?? (inlineCommission !== null ? inlineCommission : null)
         ?? (commissionLabelMatch ? extractAmount(commissionLabelMatch[1]) : null)
@@ -434,9 +501,19 @@ function normalizeDate(value) {
       const customerPaymentText = cleanFieldValue(customerPaymentRaw);
       const customerPaymentAmount = extractAmount(customerPaymentRaw);
       let customerPayment = customerPaymentAmount !== null ? customerPaymentAmount : customerPaymentText;
+      // 显式字段是纯数字（如模板残留「客户付款：60」），而文案另有「客户付款60*2=120」算式时，以算式结果为准
+      const plainExplicitCustomerPayment = customerPaymentRaw !== ''
+        && !/[+*=×✕✖＊]/.test(customerPaymentRaw)
+        && /^[0-9]+(?:\.[0-9]+)?$/.test(customerPaymentText);
+      if (plainExplicitCustomerPayment && hasCustomerPaymentEquation && inlineCustomerPayment !== null) {
+        customerPayment = inlineCustomerPayment;
+      }
       if (customerPayment === '' && inlineCustomerPayment !== null) {
         // 无冒号简写「客户付款 40」优先于尾款/到店付兜底
         customerPayment = inlineCustomerPayment;
+      }
+      if (customerPayment === '' && priceCustomerPayment !== null) {
+        customerPayment = priceCustomerPayment;
       }
       if (customerPayment === '' && tailPaymentAmount !== null) {
         // 文案写了「尾款」时，尾款归入客户付款
@@ -445,7 +522,7 @@ function normalizeDate(value) {
       if (customerPayment === '' && isBalancePayment) {
         customerPayment = amountMatch ? Number(amountMatch[1]) : priceText;
       }
-      const customer = fields['客户姓名'] || fields['姓名'] || fields['名字'] || extractCustomer(combinedContact);
+      const customer = extractCustomer(fields['客户姓名'] || fields['姓名'] || fields['名字'] || combinedContact);
       const phone = fields['手机号'] || extractPhone(combinedContact);
       const styleText = normalizeStyleText(styleLines.filter(Boolean).join('、')) || (hasStyleSection ? '到店选款' : '');
       const displayStatus = orderStatus || (isUnpaid ? '待到店支付' : '');
@@ -647,8 +724,47 @@ function clearPreview() {
       return '';
     }
 
-    // 取消单：只在匹配到的订单行写入「订单状态=已取消」，其余字段保持原值不动
-    async function markOrderCancelled(targetRow, loadedDetails) {
+    // 读取目标行已有日期：已是 Excel 日期序列号则沿用，文本日期（2026.12.19 / 2026年12月19日）转成序列号
+    function rowDateSerial(targetRow, column, sharedRoot, parsedSerial = '') {
+      if (parsedSerial !== '' && parsedSerial !== null && parsedSerial !== undefined) return parsedSerial;
+      if (!targetRow) return '';
+      const cell = Array.from(targetRow.getElementsByTagNameNS('*', 'c'))
+        .find(c => new RegExp(`^${column}\\d+$`).test(c.getAttribute('r') || ''));
+      const raw = getCellValue(cell, sharedRoot);
+      if (raw === '') return '';
+      const cellType = cell.getAttribute('t');
+      if (cellType !== 's' && cellType !== 'inlineStr' && cellType !== 'str' && /^\d+(\.\d+)?$/.test(raw)) {
+        return Number(raw);
+      }
+      return dateSerial(normalizeDate(raw));
+    }
+
+    // 直接写入目标行的日期单元格（真日期序列号 + yyyy年m月d日 样式），保证单元格按列序排列
+    function writeRowDateCell(sheetDoc, targetRow, column, rowNumber, serial, dateStyle) {
+      if (serial === '' || serial === null || serial === undefined) return;
+      const ref = `${column}${rowNumber}`;
+      let cell = Array.from(targetRow.getElementsByTagNameNS('*', 'c')).find(c => c.getAttribute('r') === ref);
+      if (!cell) {
+        cell = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'c');
+        cell.setAttribute('r', ref);
+        targetRow.appendChild(cell);
+      }
+      while (cell.firstChild) cell.removeChild(cell.firstChild);
+      cell.removeAttribute('t');
+      cell.setAttribute('s', String(dateStyle));
+      const valueNode = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'v');
+      valueNode.textContent = String(serial);
+      cell.appendChild(valueNode);
+      const orderedCells = Array.from(targetRow.getElementsByTagNameNS('*', 'c')).sort((a, b) => {
+        const ca = (a.getAttribute('r') || '').match(/[A-Z]+/)?.[0] || '';
+        const cb = (b.getAttribute('r') || '').match(/[A-Z]+/)?.[0] || '';
+        return columnNumber(ca) - columnNumber(cb);
+      });
+      orderedCells.forEach(c => targetRow.appendChild(c));
+    }
+
+    // 取消单：在匹配到的订单行写入「订单状态=已取消」，并把预订/归还日期统一成真日期格式，其余字段保持原值不动
+    async function markOrderCancelled(targetRow, loadedDetails, order = {}) {
       const { zip, workbookDoc, sheetPath, sheetDoc, sharedDoc, sharedRoot, sheetData } = loadedDetails;
       const shared = value => addSharedString(sharedDoc, sharedRoot, value);
       // 优先按新表头「订单状态」定位，兼容旧表头「是否取消单」
@@ -670,11 +786,42 @@ function clearPreview() {
       const valueNode = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'v');
       valueNode.textContent = String(shared('已取消'));
       cell.appendChild(valueNode);
+      // 预订日期、归还日期统一为真日期（显示 yyyy年m月d日）；文案里没写日期时沿用原行日期并规范格式
+      const dateStyle = await ensureDateStyleIndex(zip);
+      const bookedSerial = rowDateSerial(targetRow, 'A', sharedRoot, dateSerial(order.booked));
+      const returnedSerial = rowDateSerial(targetRow, 'B', sharedRoot, dateSerial(order.returned));
+      writeRowDateCell(sheetDoc, targetRow, 'A', rowNumber, bookedSerial, dateStyle);
+      writeRowDateCell(sheetDoc, targetRow, 'B', rowNumber, returnedSerial, dateStyle);
       const serializer = new XMLSerializer();
       zip.file(sheetPath, serializer.serializeToString(sheetDoc));
       zip.file('xl/sharedStrings.xml', serializer.serializeToString(sharedDoc));
       zip.file('xl/workbook.xml', serializer.serializeToString(workbookDoc));
       return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+    }
+
+    // 在 styles.xml 中查找 yyyy"年"m"月"d"日" 的日期样式索引（numFmtId=176），找不到时追加
+    async function ensureDateStyleIndex(zip) {
+      const stylesDoc = await xmlDoc(zip, 'xl/styles.xml');
+      const cellXfs = findByLocalName(stylesDoc, 'cellXfs')[0];
+      if (!cellXfs) return 0;
+      const xfList = findByLocalName(cellXfs, 'xf');
+      const found = xfList.findIndex(xf => xf.getAttribute('numFmtId') === '176');
+      if (found >= 0) return found;
+      const numFmts = findByLocalName(stylesDoc, 'numFmt');
+      if (!numFmts.some(node => node.getAttribute('numFmtId') === '176')) {
+        const numFmt = stylesDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'numFmt');
+        numFmt.setAttribute('numFmtId', '176');
+        numFmt.setAttribute('formatCode', 'yyyy"年"m"月"d"日";@');
+        const parent = numFmts[0]?.parentNode;
+        if (parent) { parent.appendChild(numFmt); parent.setAttribute('count', String(numFmts.length + 1)); }
+      }
+      const xf = stylesDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'xf');
+      xf.setAttribute('numFmtId', '176');
+      xf.setAttribute('applyNumberFormat', '1');
+      cellXfs.appendChild(xf);
+      cellXfs.setAttribute('count', String(xfList.length + 1));
+      zip.file('xl/styles.xml', new XMLSerializer().serializeToString(stylesDoc));
+      return xfList.length;
     }
 
     async function createWorkbook(order, templateBytes, targetRow = null, loadedDetails = null) {
@@ -747,6 +894,10 @@ function clearPreview() {
       // 客户付款、分销返佣没解析到时，覆盖模式保留 Excel 中已有的值
       if (order.customerPayment !== '' && order.customerPayment !== null && order.customerPayment !== undefined) managedColumns.add('P');
       if ((order.distributionCommission !== '' && order.distributionCommission !== null && order.distributionCommission !== undefined) || order.commissionFieldPresent) managedColumns.add('S');
+      // 必须在清空受管理列之前读取目标行原有日期，否则修改单未写日期时会把 A/B 清空
+      const dateStyle = await ensureDateStyleIndex(zip);
+      const bookedSerial = rowDateSerial(overwrite ? targetRow : null, 'A', sharedRoot, dateSerial(order.booked));
+      const returnedSerial = rowDateSerial(overwrite ? targetRow : null, 'B', sharedRoot, dateSerial(order.returned));
       const cellMap = new Map();
       for (const cell of Array.from(newRow.getElementsByTagNameNS('*', 'c'))) {
         const originalRef = cell.getAttribute('r') || '';
@@ -773,6 +924,7 @@ function clearPreview() {
         while (cell.firstChild) cell.removeChild(cell.firstChild);
         cell.removeAttribute('t');
         if (options.type) cell.setAttribute('t', options.type);
+        if (options.style !== undefined) cell.setAttribute('s', String(options.style));
         if (options.formula) {
           const formula = sheetDoc.createElementNS('http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'f');
           formula.textContent = options.formula;
@@ -793,8 +945,9 @@ function clearPreview() {
         cell.appendChild(v);
       };
 
-      setCell('A', shared(order.booked), { type: 's' });
-      setCell('B', shared(order.returned), { type: 's' });
+      // 预订日期、归还日期写为 Excel 真日期（与「每日对账」日期格式一致，显示 yyyy年m月d日）
+      setCell('A', bookedSerial, { style: dateStyle });
+      setCell('B', returnedSerial, { style: dateStyle });
       setCell('C', order.days);
       setCell('D', shared(order.customer), { type: 's' });
       setCell('E', order.phone);
@@ -921,7 +1074,7 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
         throw duplicateError;
       }
       const blob = isCancel
-        ? await markOrderCancelled(targetRow, details)
+        ? await markOrderCancelled(targetRow, details, order)
         : await createWorkbook(order, sourceBytes, targetRow, details);
       const saveResponse = await fetch(apiUrl, {
         method: 'POST',
