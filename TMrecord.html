@@ -1047,51 +1047,89 @@ const workbookFileName = 'TMSnowsuitReservationRecord.xlsx';
         : 'http://127.0.0.1:18765/api/excel';
     }
 
+    // 业务操作日志按月写到与 TMrecord.html 同级的 tmrecord_operations_YYYY-MM.log；日志失败不影响订单写入
+    async function logOperation(fields) {
+      try {
+        await fetch(getLocalServerApiUrl().replace(/\/api\/excel$/, '/api/log'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(fields),
+        });
+      } catch {
+        // 服务或日志接口不可用时静默跳过
+      }
+    }
+
+    function buildOrderLogFields(order) {
+      return {
+        orderType: order.orderType,
+        customer: order.customer,
+        phone: order.phone,
+        sales: order.sales,
+        booked: order.booked,
+        returned: order.returned,
+        quantity: order.quantity,
+        received: order.received,
+        customerPayment: order.customerPayment,
+        commission: order.distributionCommission,
+      };
+    }
+
     async function updateWorkbookThroughLocalServer(order) {
       const apiUrl = getLocalServerApiUrl();
-      const sourceResponse = await fetch(apiUrl, { cache: 'no-store' });
-      if (!sourceResponse.ok) {
-        throw new Error('本地 Excel 回写服务未启动，请双击 start_tmrecord.bat。');
-      }
-      const sourceBytes = await sourceResponse.arrayBuffer();
-      const details = await loadWorkbookDetails(sourceBytes);
       const isModify = order.orderType === '修改单';
       const isCancel = order.orderType === '取消单';
-      let targetRow = null;
-      if (isModify || isCancel) {
-        // 修改单/取消单：按客户姓名+手机号完全匹配定位已有订单，匹配不到不写入
-        targetRow = findMatchingRow(order, details.sheetData, details.sharedRoot);
-        if (!targetRow) {
-          const notFoundError = new Error(isCancel
-            ? '取消单未找到客户姓名和手机号完全匹配的订单，未标记'
-            : '修改单未找到客户姓名和手机号完全匹配的订单，未覆盖');
-          notFoundError.code = isCancel ? 'CANCEL_TARGET_NOT_FOUND' : 'MODIFY_TARGET_NOT_FOUND';
-          throw notFoundError;
+      const actionLabel = isCancel ? '取消单标记' : (isModify ? '修改单覆盖' : '预订单新增');
+      const logFields = buildOrderLogFields(order);
+      try {
+        const sourceResponse = await fetch(apiUrl, { cache: 'no-store' });
+        if (!sourceResponse.ok) {
+          throw new Error('本地 Excel 回写服务未启动，请双击 start_tmrecord.bat。');
         }
-      } else if (findExistingCustomer(order, details.sheetData, details.sharedRoot)) {
-        const duplicateError = new Error('该客户已录入');
-        duplicateError.code = 'DUPLICATE_CUSTOMER';
-        throw duplicateError;
-      }
-      const blob = isCancel
-        ? await markOrderCancelled(targetRow, details, order)
-        : await createWorkbook(order, sourceBytes, targetRow, details);
-      const saveResponse = await fetch(apiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
-        body: blob,
-      });
-      if (!saveResponse.ok) {
-        let message = '本地 Excel 回写失败。';
-        try {
-          const result = await saveResponse.json();
-          if (result.error) message = result.error;
-        } catch {
-          // 使用默认错误提示。
+        const sourceBytes = await sourceResponse.arrayBuffer();
+        const details = await loadWorkbookDetails(sourceBytes);
+        let targetRow = null;
+        if (isModify || isCancel) {
+          // 修改单/取消单：按客户姓名+手机号完全匹配定位已有订单，匹配不到不写入
+          targetRow = findMatchingRow(order, details.sheetData, details.sharedRoot);
+          if (!targetRow) {
+            const notFoundError = new Error(isCancel
+              ? '取消单未找到客户姓名和手机号完全匹配的订单，未标记'
+              : '修改单未找到客户姓名和手机号完全匹配的订单，未覆盖');
+            notFoundError.code = isCancel ? 'CANCEL_TARGET_NOT_FOUND' : 'MODIFY_TARGET_NOT_FOUND';
+            throw notFoundError;
+          }
+        } else if (findExistingCustomer(order, details.sheetData, details.sharedRoot)) {
+          const duplicateError = new Error('该客户已录入');
+          duplicateError.code = 'DUPLICATE_CUSTOMER';
+          throw duplicateError;
         }
-        throw new Error(message);
+        const blob = isCancel
+          ? await markOrderCancelled(targetRow, details, order)
+          : await createWorkbook(order, sourceBytes, targetRow, details);
+        const saveResponse = await fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+          body: blob,
+        });
+        if (!saveResponse.ok) {
+          let message = '本地 Excel 回写失败。';
+          try {
+            const result = await saveResponse.json();
+            if (result.error) message = result.error;
+          } catch {
+            // 使用默认错误提示。
+          }
+          throw new Error(message);
+        }
+        const mode = isCancel ? 'cancel' : (isModify ? 'overwrite' : 'append');
+        const modeText = isCancel ? '已标记已取消' : (isModify ? '已覆盖匹配行' : '已追加新行');
+        await logOperation({ ...logFields, action: actionLabel, result: '成功', message: `${workbookFileName} 明细表${modeText}` });
+        return { fileName: workbookFileName, mode };
+      } catch (error) {
+        await logOperation({ ...logFields, action: actionLabel, result: '失败', message: error?.message || String(error) });
+        throw error;
       }
-      return { fileName: workbookFileName, mode: isCancel ? 'cancel' : (isModify ? 'overwrite' : 'append') };
     }
 
     async function updateWorkbookFile(order) {

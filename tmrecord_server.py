@@ -4,16 +4,42 @@ import io
 import json
 import os
 import tempfile
+import threading
 import zipfile
+from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 WORKBOOK_PATH = ROOT / "TMSnowsuitReservationRecord.xlsx"
+
+
+def get_oplog_path(now: datetime) -> Path:
+    """业务操作日志按月分文件，存放在项目根目录（与 TMrecord.html 同级）。"""
+    return ROOT / f"tmrecord_operations_{now:%Y-%m}.log"
+
+
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("TMRECORD_PORT", "18765"))
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_LOG_BYTES = 16 * 1024
+_OPLOG_LOCK = threading.Lock()
+_OPLOG_FIELDS = (
+    ("action", "动作"),
+    ("result", "结果"),
+    ("customer", "客户"),
+    ("phone", "手机"),
+    ("orderType", "类型"),
+    ("sales", "销售"),
+    ("booked", "预订"),
+    ("returned", "归还"),
+    ("quantity", "套数"),
+    ("received", "分销付款"),
+    ("customerPayment", "客户付款"),
+    ("commission", "返佣"),
+    ("message", "说明"),
+)
 
 
 class TMRecordHandler(SimpleHTTPRequestHandler):
@@ -51,7 +77,7 @@ class TMRecordHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_OPTIONS(self) -> None:
-        if urlsplit(self.path).path != "/api/excel":
+        if urlsplit(self.path).path not in ("/api/excel", "/api/log"):
             self.send_response(404)
             self.end_headers()
             return
@@ -67,8 +93,53 @@ class TMRecordHandler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def _handle_op_log(self) -> None:
+        """接收前端业务操作记录，按月追加写入项目根目录的 tmrecord_operations_YYYY-MM.log。"""
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "无效的请求内容长度"})
+            return
+        if content_length <= 0 or content_length > MAX_LOG_BYTES:
+            self._send_json(400, {"error": "日志内容为空或过长"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"error": "日志格式无效"})
+            return
+        if not isinstance(payload, dict):
+            self._send_json(400, {"error": "日志格式无效"})
+            return
+
+        def clean(value) -> str:
+            if value is None:
+                return ""
+            return str(value).replace("\r", " ").replace("\n", " ").replace("|", "/").strip()
+
+        now = datetime.now()
+        stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+        parts = []
+        for key, label in _OPLOG_FIELDS:
+            value = clean(payload.get(key))
+            if value:
+                parts.append(f"{label}={value}")
+        line = f"[{stamp}] " + " | ".join(parts) + "\n"
+        try:
+            with _OPLOG_LOCK:
+                with get_oplog_path(now).open("a", encoding="utf-8") as log_file:
+                    log_file.write(line)
+        except OSError as error:
+            self._send_json(500, {"error": f"写入操作日志失败：{error}"})
+            return
+        self._send_json(200, {"ok": True})
+
     def do_POST(self) -> None:
-        if urlsplit(self.path).path != "/api/excel":
+        path = urlsplit(self.path).path
+        if path == "/api/log":
+            self._handle_op_log()
+            return
+        if path != "/api/excel":
             self._send_json(404, {"error": "接口不存在"})
             return
 

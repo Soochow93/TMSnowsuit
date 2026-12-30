@@ -84,34 +84,50 @@ TMRECORD_PORT=18766 python3 tmrecord_server.py
 
 ### 方式一：launchd（macOS 推荐）
 
-项目提供了 launchd 配置模板 `~/Library/LaunchAgents/com.tmsnowsuit.tmrecord.plist`，已设置：
+本机使用 `~/Library/LaunchAgents/com.tianmei.tmrecord.plist`，已设置：
 
 - `RunAtLoad`：登录时自动启动
 - `KeepAlive`：进程退出或崩溃后自动重启
-- `ThrottleInterval`：重启间隔 10 秒，避免异常时频繁重启
-- 日志写入 `.workbuddy/logs/` 下的 `tmrecord_server.log` 和 `tmrecord_server.error.log`
+- 日志写入 `.workbuddy/logs/tmrecord.out.log` 和 `tmrecord.err.log`
 
 在自己的终端中执行以下命令启用：
 
 ```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tmsnowsuit.tmrecord.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tianmei.tmrecord.plist
 ```
 
-如果提示已加载，先执行 `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.tmsnowsuit.tmrecord.plist` 再重新 bootstrap。
+如果提示已加载，先执行 `launchctl bootout gui/$(id -u)/com.tianmei.tmrecord` 再重新 bootstrap。
 
-停用并禁止登录自启：
+停止当前服务：
 
 ```bash
-launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.tmsnowsuit.tmrecord.plist
+launchctl bootout gui/$(id -u)/com.tianmei.tmrecord
+```
+
+禁止登录自启（彻底停用）：
+
+```bash
+launchctl disable gui/$(id -u)/com.tianmei.tmrecord
 ```
 
 查看状态：
 
 ```bash
-launchctl print gui/$(id -u)/com.tmsnowsuit.tmrecord
+launchctl print gui/$(id -u)/com.tianmei.tmrecord
 ```
 
 > 注意：配置文件中的脚本路径按当前项目位置写为绝对路径。项目目录移动后，需要同步修改 plist 中的 `WorkingDirectory` 和 `ProgramArguments`。
+>
+> 旧配置 `com.tmsnowsuit.tmrecord.plist` 及其 `tmrecord_server.log` / `tmrecord_server.error.log` 已于 2026-12-30 移除。不要同时启用两份监听 `18765` 且带 `KeepAlive` 的配置，否则会端口冲突并不断刷 `OSError: [Errno 48] Address already in use`。
+
+### 业务操作日志
+
+网页的订单写入操作会按月记录到项目根目录、与 `TMrecord.html` 同级的 `tmrecord_operations_YYYY-MM.log`（例如 `tmrecord_operations_2026-12.log`；一行一条，追加写入，不覆盖，跨月自动切换新文件）：
+
+- 触发时机：预订单新增、修改单覆盖、取消单标记，以及校验失败（重复录入、修改/取消未匹配到订单、回写失败等），无论成功或失败都记一条。
+- 记录字段：时间、动作、结果、客户、手机、类型、销售、预订/归还日期、套数、分销付款、客户付款、返佣、说明（成功写入的提示或失败原因）。
+- 示例：`[2026-12-30 16:23:41] 动作=修改单覆盖 | 结果=成功 | 客户=梅桐 | 手机=17807552602 | 类型=修改单 | 销售=小桃 | 说明=TMSnowsuitReservationRecord.xlsx 明细表已覆盖匹配行`
+- 实现：前端在写入流程的成功/失败分支调用 `POST /api/log`，后端在 `tmrecord_server.py` 追加写文件；日志接口异常时静默跳过，不影响订单写入。服务运行日志仍在 `.workbuddy/logs/` 下。
 
 ### 方式二：守护脚本（macOS/Linux）
 
@@ -121,7 +137,7 @@ launchctl print gui/$(id -u)/com.tmsnowsuit.tmrecord
 bash tmrecord_guard.sh
 ```
 
-脚本每 5 秒检查一次 `/api/excel`，服务不可用时自动启动，日志写入 `.workbuddy/logs/tmrecord_guard.log`。需要长期后台运行时，可配合 `nohup` 或终端多路复用器（如 tmux）使用。
+脚本每 5 秒检查一次 `/api/excel`，服务不可用时自动启动，守护日志写入 `.workbuddy/logs/tmrecord_guard.log`，服务输出写入 `tmrecord.out.log` 和 `tmrecord.err.log`。需要长期后台运行时，可配合 `nohup` 或终端多路复用器（如 tmux）使用。
 
 守护脚本默认使用 `/usr/bin/python3`，健康检查端口为 `18765`。如果用 `TMRECORD_PORT` 改过端口，请同步修改脚本中的 `HEALTH_URL`，并确保启动命令带上同一端口。
 
